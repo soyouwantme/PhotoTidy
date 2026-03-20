@@ -26,18 +26,34 @@
         class="w-full h-2 rounded-full bg-soft-clay overflow-hidden [&::-webkit-progress-bar]:bg-soft-clay [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary"
       />
       <p class="text-foreground/80 text-sm">{{ summary }}</p>
+      <p v-if="timing" class="text-foreground/50 text-xs font-mono">
+        哈希 {{ timing.hashing }}s · 比对 {{ timing.grouping }}s · 元数据 {{ timing.meta }}s · 合计 {{ timing.total }}s
+      </p>
     </div>
     <!-- 检测结果：分批展示 + 懒加载缩略图 -->
     <div class="result-section space-y-4">
-      <h2 class="font-display font-semibold text-foreground text-lg mb-2">检测结果</h2>
+      <div class="sticky top-0 z-20 bg-background flex items-center justify-between py-2">
+        <h2 class="font-display font-semibold text-foreground text-lg">检测结果</h2>
+        <BaseButton
+          v-if="selectedPaths.length > 0"
+          variant="secondary"
+          @click="deleteSelected"
+        >
+          删除选中 {{ selectedPaths.length }} 张
+        </BaseButton>
+      </div>
       <div v-if="groups.length > 0" class="space-y-6">
-        <!-- 上方：分组缩略图 -->
+        <!-- 分组缩略图 -->
         <SimilarGroupCards
+          v-model="selectedPaths"
           :groups="displayedGroups"
+          :group-hashes="displayedGroupHashes"
+          :deleting-paths="deletingPaths"
           group-label="重复组"
           :base-path="path"
           @delete-one="deleteOneFromLightbox"
           @show-info="showInfoFromLightbox"
+          @ignore-group="ignoreGroup"
         />
         <div
           v-if="hasMoreGroups"
@@ -49,46 +65,6 @@
         <p v-else-if="groups.length > groupBatch" class="text-center text-foreground/60 text-xs pt-1">
           已全部加载
         </p>
-
-        <!-- 下方：路径列表与删除操作 -->
-        <div v-if="flatImages.length" class="space-y-3">
-          <h3 class="font-display font-semibold text-foreground text-base">文件列表</h3>
-          <ul class="space-y-1 max-h-64 overflow-y-auto rounded-3xl border border-border bg-soft-clay/60 p-3">
-            <li
-              v-for="img in flatImages"
-              :key="img.path"
-              class="flex items-start gap-2 text-xs"
-            >
-              <input
-                v-model="selectedPaths"
-                :value="img.path"
-                type="checkbox"
-                class="mt-0.5 rounded border-border text-primary focus:ring-primary shrink-0"
-              />
-              <div class="flex-1 min-w-0">
-                <div class="text-foreground/90 truncate" :title="img.path">
-                  {{ img.path }}
-                </div>
-              </div>
-            </li>
-          </ul>
-          <div class="flex flex-wrap gap-3">
-            <BaseButton
-              variant="secondary"
-              :disabled="selectedPaths.length === 0"
-              @click="deleteSelected"
-            >
-              删除选中重复
-            </BaseButton>
-            <BaseButton
-              variant="danger"
-              :disabled="flatImages.length === 0"
-              @click="deleteAll"
-            >
-              删除全部重复
-            </BaseButton>
-          </div>
-        </div>
       </div>
       <div
         v-else-if="!loading && hasFinalResult && groups.length === 0"
@@ -108,7 +84,7 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue'
+import { ref, computed, inject, onMounted, nextTick } from 'vue'
 import PathField from '../components/PathField.vue'
 import BaseButton from '../components/BaseButton.vue'
 import OutputBox from '../components/OutputBox.vue'
@@ -136,27 +112,20 @@ const progressCurrent = ref(0)
 const progressTotal = ref(100)
 const summary = ref('')
 const groups = ref([]) // [[{path, datetime}, ...], ...]
+const groupHashes = ref([]) // group_hashes 与 groups 平行
 const hasFinalResult = ref(false)
 const displayedGroupCount = ref(GROUP_BATCH)
 const selectedPaths = ref([])
+const deletingPaths = ref([])
 const output = ref('')
 const outputError = ref(false)
+const timing = ref(null)
 
 const groupBatch = GROUP_BATCH
 const displayedGroups = computed(() => groups.value.slice(0, displayedGroupCount.value))
+const displayedGroupHashes = computed(() => groupHashes.value.slice(0, displayedGroupCount.value))
 const hasMoreGroups = computed(() => displayedGroupCount.value < groups.value.length)
 
-const flatImages = computed(() => {
-  const out = []
-  for (const g of groups.value) {
-    if (Array.isArray(g)) {
-      for (const item of g) {
-        if (item && item.path) out.push({ path: item.path })
-      }
-    }
-  }
-  return out
-})
 
 function loadMoreGroups() {
   displayedGroupCount.value = Math.min(displayedGroupCount.value + GROUP_BATCH, groups.value.length)
@@ -165,6 +134,53 @@ function loadMoreGroups() {
 const { sentinelRef: loadMoreSentinelRef } = useIntersectionObserver(() => {
   if (hasMoreGroups.value && !loading.value) loadMoreGroups()
 }, { rootMargin: '150px' })
+
+function findScrollAnchorKey(scrollEl) {
+  if (!scrollEl) return null
+  const containerTop = scrollEl.getBoundingClientRect().top
+  const cards = scrollEl.querySelectorAll('[data-group-key]')
+  for (const el of cards) {
+    if (el.getBoundingClientRect().top >= containerTop) return el.dataset.groupKey
+  }
+  return null
+}
+
+function getGroupOffset(key, scrollEl) {
+  if (!key || !scrollEl) return null
+  const containerTop = scrollEl.getBoundingClientRect().top
+  const cards = scrollEl.querySelectorAll('[data-group-key]')
+  for (const el of cards) {
+    if (el.dataset.groupKey === key) {
+      return el.getBoundingClientRect().top - containerTop + scrollEl.scrollTop
+    }
+  }
+  return null
+}
+
+async function restoreScroll(scrollEl, anchorKey, beforeOffset, nextUndeletedKey = null) {
+  if (!scrollEl) return
+  await nextTick()
+  if (nextUndeletedKey) {
+    const offset = getGroupOffset(nextUndeletedKey, scrollEl)
+    if (offset !== null) scrollEl.scrollTo({ top: offset, behavior: 'smooth' })
+    return
+  }
+  if (anchorKey === null || beforeOffset === null) return
+  const afterOffset = getGroupOffset(anchorKey, scrollEl)
+  if (afterOffset !== null) scrollEl.scrollTop += afterOffset - beforeOffset
+}
+
+function findNextUndeletedKey(anchorKey, deletedPaths, allGroups) {
+  let atAnchor = false
+  for (const g of allGroups) {
+    if (!atAnchor) {
+      if (g[0]?.path === anchorKey) atAnchor = true
+      else continue
+    }
+    if (g.filter((img) => !deletedPaths.has(img.path)).length >= 2) return g[0]?.path || null
+  }
+  return null
+}
 
 async function onChooseDir() {
   const p = await chooseDirectory('选择目录（重复检测）')
@@ -182,9 +198,11 @@ async function runScan() {
   progressTotal.value = 100
   loading.value = true
   groups.value = []
+  groupHashes.value = []
   hasFinalResult.value = false
   output.value = ''
   outputError.value = false
+  timing.value = null
   try {
     const res = await fetch(base + '/api/similar/stream', {
       method: 'POST',
@@ -198,12 +216,14 @@ async function runScan() {
     const applyResult = (data) => {
       const g = Array.isArray(data.groups) ? data.groups : []
       const total = g.reduce((s, gr) => s + (Array.isArray(gr) ? gr.length : 0), 0)
-    summary.value = `共发现 ${g.length} 个重复组，涉及 ${total} 张图片`
+      summary.value = `共发现 ${g.length} 个重复组，涉及 ${total} 张图片`
       groups.value = g.slice()
+      groupHashes.value = Array.isArray(data.group_hashes) ? data.group_hashes.slice() : []
       displayedGroupCount.value = Math.min(GROUP_BATCH, g.length)
-    loading.value = false
-    hasFinalResult.value = true
+      loading.value = false
+      hasFinalResult.value = true
       progressCurrent.value = progressTotal.value
+      timing.value = data.timing || null
     }
     const processLine = (line) => {
       line = line.trim()
@@ -260,6 +280,9 @@ async function deleteOneFromLightbox(item) {
   const p = item?.path
   if (!p) return
   if (!confirm(`确定将该重复文件移至回收站？\n\n${p}`)) return
+  const scrollEl = document.querySelector('main')
+  const anchorKey = findScrollAnchorKey(scrollEl)
+  const beforeOffset = getGroupOffset(anchorKey, scrollEl)
   try {
     const data = await api('POST', '/api/verify/delete', { paths: [p] })
     const result = (data.result || [])[0]
@@ -267,8 +290,28 @@ async function deleteOneFromLightbox(item) {
       ? `${result.path}: ${result.success ? '已移至回收站' : result.error || '删除失败'}`
       : '删除结果未知'
     outputError.value = !result || !result.success
-    // 删除后重新扫描刷新结果
-    runScan()
+    if (result?.success) {
+      const anchorGroup = groups.value.find((g) => g[0]?.path === anchorKey)
+      const anchorWillBeRemoved = anchorGroup
+        ? anchorGroup.filter((img) => img.path !== p).length < 2
+        : false
+      const nextUndeletedKey = anchorWillBeRemoved
+        ? findNextUndeletedKey(anchorKey, new Set([p]), groups.value)
+        : null
+      deletingPaths.value = [p]
+      await new Promise((r) => setTimeout(r, 350))
+      const newGroups = []
+      const newHashes = []
+      groups.value.forEach((g, i) => {
+        const filtered = g.filter((img) => img.path !== p)
+        if (filtered.length > 1) { newGroups.push(filtered); newHashes.push(groupHashes.value[i] ?? null) }
+      })
+      groups.value = newGroups
+      groupHashes.value = newHashes
+      selectedPaths.value = selectedPaths.value.filter((sp) => sp !== p)
+      deletingPaths.value = []
+      setTimeout(() => restoreScroll(scrollEl, anchorKey, beforeOffset, nextUndeletedKey), 350)
+    }
   } catch (e) {
     output.value = e?.message || String(e)
     outputError.value = true
@@ -285,6 +328,32 @@ function showInfoFromLightbox(item) {
   window.alert(lines.join('\n'))
 }
 
+async function ignoreGroup({ hash, count }) {
+  const scrollEl = document.querySelector('main')
+  const anchorKey = findScrollAnchorKey(scrollEl)
+  const beforeOffset = getGroupOffset(anchorKey, scrollEl)
+
+  const anchorIdx = groups.value.findIndex((g) => g[0]?.path === anchorKey)
+  let nextKey = null
+  if (anchorIdx !== -1 && groupHashes.value[anchorIdx] === hash) {
+    for (let i = anchorIdx + 1; i < groups.value.length; i++) {
+      if (groupHashes.value[i] !== hash) {
+        nextKey = groups.value[i][0]?.path || null
+        break
+      }
+    }
+  }
+
+  const idx = groupHashes.value.indexOf(hash)
+  if (idx !== -1) {
+    groups.value = groups.value.filter((_, i) => i !== idx)
+    groupHashes.value = groupHashes.value.filter((_, i) => i !== idx)
+  }
+
+  setTimeout(() => restoreScroll(scrollEl, anchorKey, beforeOffset, nextKey), 350)
+  api('POST', '/api/similar/ignore', { hash, count }).catch(() => {})
+}
+
 async function deleteSelected() {
   const paths = selectedPaths.value
   if (!paths.length) {
@@ -293,29 +362,37 @@ async function deleteSelected() {
     return
   }
   if (!confirm(`确定将选中的 ${paths.length} 个重复文件移至回收站？（可从回收站恢复）`)) return
+  const scrollEl = document.querySelector('main')
+  const anchorKey = findScrollAnchorKey(scrollEl)
+  const beforeOffset = getGroupOffset(anchorKey, scrollEl)
   try {
     const data = await api('POST', '/api/verify/delete', { paths })
     const lines = (data.result || []).map((r) => `${r.path}: ${r.success ? '已移至回收站' : r.error}`)
     output.value = lines.join('\n')
     outputError.value = (data.result || []).some((r) => !r.success)
-    // 重新扫描以刷新结果
-    runScan()
-  } catch (e) {
-    output.value = e.message || String(e)
-    outputError.value = true
-  }
-}
-
-async function deleteAll() {
-  const paths = flatImages.value.map((i) => i.path)
-  if (!paths.length) return
-  if (!confirm(`确定将全部 ${paths.length} 个重复文件移至回收站？（可从回收站恢复）`)) return
-  try {
-    const data = await api('POST', '/api/verify/delete', { paths })
-    const lines = (data.result || []).map((r) => `${r.path}: ${r.success ? '已移至回收站' : r.error}`)
-    output.value = lines.join('\n')
-    outputError.value = (data.result || []).some((r) => !r.success)
-    runScan()
+    const deletedPaths = new Set((data.result || []).filter((r) => r.success).map((r) => r.path))
+    if (deletedPaths.size > 0) {
+      const anchorGroup = groups.value.find((g) => g[0]?.path === anchorKey)
+      const anchorWillBeRemoved = anchorGroup
+        ? anchorGroup.filter((img) => !deletedPaths.has(img.path)).length < 2
+        : false
+      const nextUndeletedKey = anchorWillBeRemoved
+        ? findNextUndeletedKey(anchorKey, deletedPaths, groups.value)
+        : null
+      deletingPaths.value = [...deletedPaths]
+      await new Promise((r) => setTimeout(r, 350))
+      const newGroups = []
+      const newHashes = []
+      groups.value.forEach((g, i) => {
+        const filtered = g.filter((img) => !deletedPaths.has(img.path))
+        if (filtered.length > 1) { newGroups.push(filtered); newHashes.push(groupHashes.value[i] ?? null) }
+      })
+      groups.value = newGroups
+      groupHashes.value = newHashes
+      selectedPaths.value = selectedPaths.value.filter((p) => !deletedPaths.has(p))
+      deletingPaths.value = []
+      setTimeout(() => restoreScroll(scrollEl, anchorKey, beforeOffset, nextUndeletedKey), 350)
+    }
   } catch (e) {
     output.value = e.message || String(e)
     outputError.value = true

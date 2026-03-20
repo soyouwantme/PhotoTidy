@@ -22,8 +22,12 @@ from photo_tool.blur import compute_blur_score, detect_blurry_stream
 from photo_tool.similar import (
     compute_hashes,
     compute_hashes_stream,
+    compute_exact_hashes_stream,
     find_duplicate_groups_using_full_cache,
+    find_duplicate_groups_using_exact_cache,
     find_similar_groups,
+    save_cache,
+    save_exact_cache,
 )
 from photo_tool.verify import delete_paths, verify_one, verify_images
 from photo_tool.exif_check import check_exif_stream, FIELD_LIST
@@ -84,6 +88,33 @@ def _save_blur_cache(cache):
     try:
         with open(_blur_cache_path(), "w", encoding="utf-8") as f:
             json.dump(cache, f, ensure_ascii=False, indent=0)
+    except OSError:
+        pass
+
+
+def _ignored_groups_cache_path():
+    """已保留（忽略）的重复组缓存文件路径。"""
+    cache_dir = _PROJECT_ROOT / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir / "ignored_groups.json"
+
+
+def _load_ignored_groups():
+    """加载已忽略重复组：{ hash_str: ignored_count }。"""
+    p = _ignored_groups_cache_path()
+    if not p.is_file():
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_ignored_groups(ignored):
+    try:
+        with open(_ignored_groups_cache_path(), "w", encoding="utf-8") as f:
+            json.dump(ignored, f, ensure_ascii=False, indent=0)
     except OSError:
         pass
 
@@ -353,8 +384,11 @@ def _file_size_bytes(path_str: str) -> int:
 
 def _similar_stream(paths, threshold, ignore_cache):
     """流式相似检测：先 yield 进度，最后 yield 相似组结果。"""
+    import time
+    t0 = time.monotonic()
     log.info("similar_stream start paths=%s threshold=%s ignore_cache=%s", paths, threshold, ignore_cache)
-    for event in compute_hashes_stream(paths, ignore_cache=ignore_cache):
+    hash_stream = compute_exact_hashes_stream if threshold == 0 else compute_hashes_stream
+    for event in hash_stream(paths, ignore_cache=ignore_cache):
         if event[0] == "progress":
             current, total = event[1], event[2]
             log.debug("similar_stream progress %s/%s", current, total)
@@ -362,22 +396,76 @@ def _similar_stream(paths, threshold, ignore_cache):
         else:
             path_hashes = event[1]
             in_memory_cache = event[2] if len(event) > 2 else None
-            log.info("similar_stream hashes_done count=%s", len(path_hashes))
+            t_hashes_done = time.monotonic()
+            log.info("similar_stream hashes_done count=%s elapsed=%.3fs", len(path_hashes), t_hashes_done - t0)
             yield json.dumps({"type": "comparing"}) + "\n"
             if threshold == 0:
-                raw_groups = find_duplicate_groups_using_full_cache(path_hashes, in_memory_cache=in_memory_cache)
-                log.info("similar_stream duplicate_groups_computed groups=%s", len(raw_groups))
+                raw_groups = find_duplicate_groups_using_exact_cache(path_hashes, in_memory_cache=in_memory_cache)
+                t_groups_done = time.monotonic()
+                log.info("similar_stream duplicate_groups_computed groups=%s elapsed=%.3fs", len(raw_groups), t_groups_done - t_hashes_done)
             else:
                 raw_groups = find_similar_groups(path_hashes, threshold=threshold)
-                log.info("similar_stream similar_groups_computed groups=%s", len(raw_groups))
+                t_groups_done = time.monotonic()
+                log.info("similar_stream similar_groups_computed groups=%s elapsed=%.3fs", len(raw_groups), t_groups_done - t_hashes_done)
+            from concurrent.futures import ThreadPoolExecutor
+
+            all_paths = [p for g in raw_groups for p in g]
+            cache = in_memory_cache or {}
+            meta_map = {}
+            miss_paths = []
+
+            # 优先从缓存取 datetime / file_size，mtime 已在哈希阶段验证过
+            for p in all_paths:
+                entry = cache.get(p, {})
+                if "datetime" in entry and "file_size" in entry:
+                    meta_map[p] = (entry["datetime"], entry["file_size"])
+                else:
+                    miss_paths.append(p)
+
+            def _fetch_meta(p):
+                return p, _file_datetime_display(p) or None, _file_size_bytes(p)
+
+            if miss_paths:
+                with ThreadPoolExecutor(max_workers=16) as ex:
+                    for p, dt, sz in ex.map(_fetch_meta, miss_paths):
+                        meta_map[p] = (dt, sz)
+                        if p in cache:
+                            cache[p]["datetime"] = dt
+                            cache[p]["file_size"] = sz
+                if threshold == 0:
+                    save_exact_cache(cache)
+                else:
+                    save_cache(cache)
+
+            t_meta_done = time.monotonic()
+            log.info(
+                "similar_stream meta_fetched total=%s cache_hits=%s misses=%s elapsed=%.3fs",
+                len(all_paths), len(all_paths) - len(miss_paths), len(miss_paths), t_meta_done - t_groups_done,
+            )
+
+            path_to_hash = {r["path"]: r["hash"] for r in path_hashes if r.get("hash")}
+            ignored = _load_ignored_groups() if threshold == 0 else {}
+
             groups = []
+            group_hashes_list = []
             for g in raw_groups:
+                group_hash = path_to_hash.get(g[0]) if g else None
+                if group_hash and group_hash in ignored and len(g) <= ignored[group_hash]:
+                    continue
                 groups.append([
-                    {"path": p, "datetime": _file_datetime_display(p) or None, "file_size": _file_size_bytes(p)}
+                    {"path": p, "datetime": meta_map[p][0], "file_size": meta_map[p][1]}
                     for p in g
                 ])
-            log.info("similar_stream result_yield groups=%s", len(groups))
-            yield json.dumps({"type": "result", "groups": groups}) + "\n"
+                group_hashes_list.append(group_hash)
+            t_total = time.monotonic()
+            timing = {
+                "hashing": round(t_hashes_done - t0, 3),
+                "grouping": round(t_groups_done - t_hashes_done, 3),
+                "meta": round(t_meta_done - t_groups_done, 3),
+                "total": round(t_total - t0, 3),
+            }
+            log.info("similar_stream result_yield groups=%s timing=%s", len(groups), timing)
+            yield json.dumps({"type": "result", "groups": groups, "group_hashes": group_hashes_list, "timing": timing}) + "\n"
 
 
 @app.route("/api/similar/scan", methods=["POST"])
@@ -414,6 +502,21 @@ def api_similar_stream():
         stream_with_context(_similar_stream(paths, threshold, ignore_cache)),
         mimetype="application/x-ndjson",
     )
+
+
+@app.route("/api/similar/ignore", methods=["POST"])
+def api_similar_ignore():
+    """将某个重复组标记为已保留（忽略），后续扫描中不再出现（除非组成员增加）。"""
+    data = request.get_json() or {}
+    group_hash = data.get("hash")
+    count = data.get("count")
+    if not group_hash or count is None:
+        return jsonify({"error": "缺少 hash 或 count 参数"}), 400
+    ignored = _load_ignored_groups()
+    ignored[group_hash] = count
+    _save_ignored_groups(ignored)
+    log.info("similar_ignore hash=%s count=%s", group_hash, count)
+    return jsonify({"ok": True})
 
 
 @app.route("/api/blur/stream", methods=["POST"])

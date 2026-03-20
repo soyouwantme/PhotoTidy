@@ -110,6 +110,15 @@ const emit = defineEmits(['close', 'delete', 'show-info'])
 const index = ref(props.startIndex || 0)
 
 watch(
+  () => props.items,
+  (items) => {
+    if (Array.isArray(items) && items.length === 0 && props.visible) {
+      emit('close')
+    }
+  }
+)
+
+watch(
   () => props.startIndex,
   (v) => {
     index.value = v || 0

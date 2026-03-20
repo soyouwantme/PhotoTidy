@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen bg-background text-foreground flex">
+  <div class="h-screen bg-background text-foreground flex overflow-hidden">
     <!-- Paper grain overlay -->
     <div class="paper-grain" aria-hidden="true" />
 
