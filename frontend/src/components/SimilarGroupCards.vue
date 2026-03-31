@@ -2,18 +2,28 @@
   <div>
   <TransitionGroup tag="div" name="group-fade" class="relative space-y-3">
     <div
-      v-for="(group, idx) in groups"
+      v-for="(group, idx) in sortedGroups"
       :key="group[0]?.path || idx"
       :data-group-key="group[0]?.path || idx"
       class="relative rounded-xl border border-border bg-white p-3"
     >
-      <!-- 保留按钮（右上角） -->
+      <!-- 保留/取消保留按钮（右上角） -->
       <button
-        v-if="groupHashes[idx]"
+        v-if="isIgnored && sortedGroupHashes[idx]"
+        type="button"
+        class="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-md border border-border/50 bg-background/90 px-2 py-1 text-[11px] text-interactive hover:border-interactive hover:text-interactive transition-colors"
+        title="取消保留，该组将重新出现在未处理列表中"
+        @click.stop="emit('unignore-group', { hash: sortedGroupHashes[idx] })"
+      >
+        <Eye class="size-3" />
+        取消保留
+      </button>
+      <button
+        v-else-if="sortedGroupHashes[idx]"
         type="button"
         class="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-md border border-border/50 bg-background/90 px-2 py-1 text-[11px] text-foreground/50 hover:border-border hover:text-foreground/80 transition-colors"
         title="标记为保留，后续扫描不再提示（组内成员增加时重新显示）"
-        @click.stop="emit('ignore-group', { hash: groupHashes[idx], count: group.length })"
+        @click.stop="emit('ignore-group', { hash: sortedGroupHashes[idx], count: group.length })"
       >
         <EyeOff class="size-3" />
         保留
@@ -105,6 +115,13 @@
                 class="text-foreground/50 text-[10px] leading-snug break-all line-clamp-1"
                 :title="item.path"
               >{{ relativePath(item.path) }}</p>
+              <!-- 大文件选中警告 -->
+              <p
+                v-if="selectedLargeFiles.has(item.path)"
+                class="text-[10px] font-bold text-interactive bg-interactive/10 px-1.5 py-0.5 rounded mt-1"
+              >
+                警告：这是组内最大的文件，建议保留
+              </p>
             </div>
           </div>
         </div>
@@ -124,7 +141,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { ZoomIn, EyeOff } from 'lucide-vue-next'
+import { ZoomIn, EyeOff, Eye } from 'lucide-vue-next'
 import { useApi } from '../composables/useApi'
 import LazyImage from './LazyImage.vue'
 import ImageViewerLightbox from './ImageViewerLightbox.vue'
@@ -136,9 +153,10 @@ const props = defineProps({
   basePath: { type: String, default: '' },
   modelValue: { type: Array, default: () => [] },
   deletingPaths: { type: Array, default: () => [] },
+  isIgnored: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['delete-one', 'show-info', 'update:modelValue', 'ignore-group'])
+const emit = defineEmits(['delete-one', 'show-info', 'update:modelValue', 'ignore-group', 'unignore-group'])
 
 const { BASE } = useApi()
 const loadFailed = ref({})
@@ -148,9 +166,51 @@ const lightboxIndex = ref(0)
 
 const deletingSet = computed(() => new Set(props.deletingPaths))
 
+// 计算选中的大文件路径（如果选中了组内最大的文件）
+const selectedLargeFiles = computed(() => {
+  const largeFiles = new Set()
+  for (const group of sortedGroups.value) {
+    const maxSize = Math.max(...group.map((it) => it.file_size || 0))
+    const selectedInGroup = group.filter((it) => props.modelValue.includes(it.path))
+    for (const item of selectedInGroup) {
+      // 如果选中了组内最大的文件，且组内有大小差异
+      if (item.file_size === maxSize && group.some((it) => (it.file_size || 0) < maxSize)) {
+        largeFiles.add(item.path)
+      }
+    }
+  }
+  return largeFiles
+})
+
+// 对每组内的图片进行排序：文件大的在前，EXIF信息完整（有datetime）的在前
+const sortedGroups = computed(() => {
+  return props.groups.map((group) => {
+    return [...group].sort((a, b) => {
+      // 1. 文件大小降序（大的在前）
+      const sizeA = a.file_size || 0
+      const sizeB = b.file_size || 0
+      if (sizeB !== sizeA) {
+        return sizeB - sizeA
+      }
+      // 2. EXIF 信息完整度：有 datetime 的在前
+      const hasDtA = !!a.datetime
+      const hasDtB = !!b.datetime
+      if (hasDtA !== hasDtB) {
+        return hasDtA ? -1 : 1
+      }
+      return 0
+    })
+  })
+})
+
+// 排序后的 groupHashes 索引映射
+const sortedGroupHashes = computed(() => {
+  return props.groups.map((_, idx) => props.groupHashes[idx])
+})
+
 // 计算每组中各字段是否完全相同：undefined = 存在差异，其他值 = 所有图片相同
 const groupCommons = computed(() =>
-  props.groups.map((group) => {
+  sortedGroups.value.map((group) => {
     const datetimes = group.map((it) => it.datetime || '')
     const filenames = group.map((it) => displayName(it.path))
     const sizes = group.map((it) => it.file_size ?? 0)

@@ -31,55 +31,127 @@
       </p>
     </div>
     <!-- 检测结果：分批展示 + 懒加载缩略图 -->
-    <div class="result-section space-y-4">
-      <div class="sticky top-0 z-20 bg-background flex items-center justify-between py-2">
-        <h2 class="font-display font-semibold text-foreground text-lg">检测结果</h2>
-        <BaseButton
-          v-if="selectedPaths.length > 0"
-          variant="secondary"
-          @click="deleteSelected"
-        >
-          删除选中 {{ selectedPaths.length }} 张
-        </BaseButton>
-      </div>
-      <div v-if="groups.length > 0" class="space-y-6">
-        <!-- 分组缩略图 -->
-        <SimilarGroupCards
-          v-model="selectedPaths"
-          :groups="displayedGroups"
-          :group-hashes="displayedGroupHashes"
-          :deleting-paths="deletingPaths"
-          group-label="重复组"
-          :base-path="path"
-          @delete-one="deleteOneFromLightbox"
-          @show-info="showInfoFromLightbox"
-          @ignore-group="ignoreGroup"
-        />
-        <div
-          v-if="hasMoreGroups"
-          ref="loadMoreSentinelRef"
-          class="h-10 flex items-center justify-center text-foreground/50 text-xs"
-        >
-          滑动加载更多…
+    <div v-if="hasFinalResult || groups.length > 0" class="result-section space-y-4">
+      <!-- Tab 切换 -->
+      <div class="sticky top-0 z-20 bg-background py-2 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="font-display font-semibold text-foreground text-lg">检测结果</h2>
+          <BaseButton
+            v-if="selectedPaths.length > 0 && activeTab === 'pending'"
+            variant="secondary"
+            @click="deleteSelected"
+          >
+            删除选中 {{ selectedPaths.length }} 张
+          </BaseButton>
         </div>
-        <p v-else-if="groups.length > groupBatch" class="text-center text-foreground/60 text-xs pt-1">
-          已全部加载
-        </p>
+        <div class="flex gap-1 p-1 bg-soft-clay rounded-lg">
+          <button
+            type="button"
+            class="flex-1 px-4 py-2 text-sm font-medium rounded-md transition-colors"
+            :class="activeTab === 'pending' ? 'bg-white text-foreground shadow-sm' : 'text-foreground/60 hover:text-foreground'"
+            @click="activeTab = 'pending'"
+          >
+            未处理
+            <span v-if="groups.length > 0" class="ml-1 text-xs text-foreground/50">({{ groups.length }})</span>
+          </button>
+          <button
+            type="button"
+            class="flex-1 px-4 py-2 text-sm font-medium rounded-md transition-colors"
+            :class="activeTab === 'ignored' ? 'bg-white text-foreground shadow-sm' : 'text-foreground/60 hover:text-foreground'"
+            @click="switchToIgnoredTab"
+          >
+            已保留
+            <span v-if="ignoredGroups.length > 0" class="ml-1 text-xs text-foreground/50">({{ ignoredGroups.length }})</span>
+          </button>
+        </div>
       </div>
-      <div
-        v-else-if="!loading && hasFinalResult && groups.length === 0"
-        class="rounded-3xl border border-border bg-soft-clay/50 p-8 text-center text-foreground/70"
-      >
-        暂无重复组。
+
+      <!-- 未处理 Tab -->
+      <div v-if="activeTab === 'pending'" class="space-y-6">
+        <div v-if="groups.length > 0" class="space-y-6">
+          <SimilarGroupCards
+            v-model="selectedPaths"
+            :groups="displayedGroups"
+            :group-hashes="displayedGroupHashes"
+            :deleting-paths="deletingPaths"
+            group-label="重复组"
+            :base-path="path"
+            @delete-one="deleteOneFromLightbox"
+            @show-info="showInfoFromLightbox"
+            @ignore-group="ignoreGroup"
+          />
+          <div
+            v-if="hasMoreGroups"
+            ref="loadMoreSentinelRef"
+            class="h-10 flex items-center justify-center text-foreground/50 text-xs"
+          >
+            滑动加载更多…
+          </div>
+          <p v-else-if="groups.length > groupBatch" class="text-center text-foreground/60 text-xs pt-1">
+            已全部加载
+          </p>
+        </div>
+        <div
+          v-else
+          class="rounded-3xl border border-border bg-soft-clay/50 p-8 text-center text-foreground/70"
+        >
+          暂无重复组。
+        </div>
       </div>
-      <div
-        v-else-if="!loading && !summary"
-        class="rounded-3xl border border-border bg-soft-clay/50 p-8 text-center text-foreground/70"
-      >
-        选择目录并点击「扫描」后，重复组将显示于此。
+
+      <!-- 已保留 Tab -->
+      <div v-else-if="activeTab === 'ignored'" class="space-y-6">
+        <div v-if="loadingIgnored" class="text-center text-foreground/60 py-8">
+          加载中…
+        </div>
+        <div v-else-if="ignoredGroups.length > 0" class="space-y-6">
+          <SimilarGroupCards
+            v-model="ignoredSelectedPaths"
+            :groups="displayedIgnoredGroups"
+            :group-hashes="displayedIgnoredGroupHashes"
+            group-label="已保留组"
+            :base-path="path"
+            :is-ignored="true"
+            @show-info="showInfoFromLightbox"
+            @unignore-group="unignoreGroup"
+          />
+          <div
+            v-if="hasMoreIgnoredGroups"
+            ref="loadMoreIgnoredSentinelRef"
+            class="h-10 flex items-center justify-center text-foreground/50 text-xs"
+          >
+            滑动加载更多…
+          </div>
+          <p v-else-if="ignoredGroups.length > groupBatch" class="text-center text-foreground/60 text-xs pt-1">
+            已全部加载
+          </p>
+        </div>
+        <div
+          v-else
+          class="rounded-3xl border border-border bg-soft-clay/50 p-8 text-center text-foreground/70"
+        >
+          暂无已保留的重复组。
+        </div>
       </div>
     </div>
+    <div
+      v-else-if="!loading && !summary"
+      class="rounded-3xl border border-border bg-soft-clay/50 p-8 text-center text-foreground/70"
+    >
+      选择目录并点击「扫描」后，重复组将显示于此。
+    </div>
     <OutputBox :text="output" :is-error="outputError" />
+
+    <!-- 删除中遮罩 -->
+    <Teleport to="body">
+      <div
+        v-if="isDeleting"
+        class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/60"
+      >
+        <div class="animate-spin rounded-full h-12 w-12 border-4 border-primary border-t-transparent mb-4"></div>
+        <p class="text-white text-lg font-medium">正在删除中...</p>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -120,6 +192,54 @@ const deletingPaths = ref([])
 const output = ref('')
 const outputError = ref(false)
 const timing = ref(null)
+const isDeleting = ref(false)
+
+// Tab 状态
+const activeTab = ref('pending') // 'pending' | 'ignored'
+
+// 已保留组相关状态
+const ignoredGroups = ref([])
+const ignoredGroupHashes = ref([])
+const ignoredSelectedPaths = ref([])
+const loadingIgnored = ref(false)
+const displayedIgnoredGroupCount = ref(GROUP_BATCH)
+
+const displayedIgnoredGroups = computed(() => ignoredGroups.value.slice(0, displayedIgnoredGroupCount.value))
+const displayedIgnoredGroupHashes = computed(() => ignoredGroupHashes.value.slice(0, displayedIgnoredGroupCount.value))
+const hasMoreIgnoredGroups = computed(() => displayedIgnoredGroupCount.value < ignoredGroups.value.length)
+
+function loadMoreIgnoredGroups() {
+  displayedIgnoredGroupCount.value = Math.min(displayedIgnoredGroupCount.value + GROUP_BATCH, ignoredGroups.value.length)
+}
+
+const { sentinelRef: loadMoreIgnoredSentinelRef } = useIntersectionObserver(() => {
+  if (hasMoreIgnoredGroups.value && !loadingIgnored.value) loadMoreIgnoredGroups()
+}, { rootMargin: '150px' })
+
+// 切换到已保留 Tab
+async function switchToIgnoredTab() {
+  activeTab.value = 'ignored'
+  if (ignoredGroups.value.length === 0) {
+    await loadIgnoredGroups()
+  }
+}
+
+// 加载已保留组列表
+async function loadIgnoredGroups() {
+  loadingIgnored.value = true
+  try {
+    const data = await api('GET', '/api/similar/ignored')
+    ignoredGroups.value = data.groups || []
+    ignoredGroupHashes.value = data.group_hashes || []
+    displayedIgnoredGroupCount.value = Math.min(GROUP_BATCH, ignoredGroups.value.length)
+  } catch (e) {
+    console.error('加载已保留组失败:', e)
+    output.value = '加载已保留组失败'
+    outputError.value = true
+  } finally {
+    loadingIgnored.value = false
+  }
+}
 
 const groupBatch = GROUP_BATCH
 const displayedGroups = computed(() => groups.value.slice(0, displayedGroupCount.value))
@@ -280,6 +400,7 @@ async function deleteOneFromLightbox(item) {
   const p = item?.path
   if (!p) return
   if (!confirm(`确定将该重复文件移至回收站？\n\n${p}`)) return
+  isDeleting.value = true
   const scrollEl = document.querySelector('main')
   const anchorKey = findScrollAnchorKey(scrollEl)
   const beforeOffset = getGroupOffset(anchorKey, scrollEl)
@@ -315,6 +436,8 @@ async function deleteOneFromLightbox(item) {
   } catch (e) {
     output.value = e?.message || String(e)
     outputError.value = true
+  } finally {
+    isDeleting.value = false
   }
 }
 
@@ -344,14 +467,43 @@ async function ignoreGroup({ hash, count }) {
     }
   }
 
+  // 找到当前组的所有 items
   const idx = groupHashes.value.indexOf(hash)
+  const items = idx !== -1 ? groups.value[idx] : []
+
   if (idx !== -1) {
     groups.value = groups.value.filter((_, i) => i !== idx)
     groupHashes.value = groupHashes.value.filter((_, i) => i !== idx)
   }
 
   setTimeout(() => restoreScroll(scrollEl, anchorKey, beforeOffset, nextKey), 350)
-  api('POST', '/api/similar/ignore', { hash, count }).catch(() => {})
+  try {
+    await api('POST', '/api/similar/ignore', { hash, count, items })
+  } catch (e) {
+    console.error('保留组失败:', e)
+  }
+}
+
+async function unignoreGroup({ hash }) {
+  try {
+    const data = await api('POST', '/api/similar/unignore', { hash })
+    if (data.ok) {
+      // 从已保留组列表中移除
+      const idx = ignoredGroupHashes.value.indexOf(hash)
+      if (idx !== -1) {
+        ignoredGroups.value = ignoredGroups.value.filter((_, i) => i !== idx)
+        ignoredGroupHashes.value = ignoredGroupHashes.value.filter((_, i) => i !== idx)
+      }
+      output.value = '已取消保留，该组将在下次扫描时重新显示'
+      outputError.value = false
+    } else {
+      output.value = data.message || '取消保留失败'
+      outputError.value = true
+    }
+  } catch (e) {
+    output.value = e?.message || '取消保留失败'
+    outputError.value = true
+  }
 }
 
 async function deleteSelected() {
@@ -362,6 +514,7 @@ async function deleteSelected() {
     return
   }
   if (!confirm(`确定将选中的 ${paths.length} 个重复文件移至回收站？（可从回收站恢复）`)) return
+  isDeleting.value = true
   const scrollEl = document.querySelector('main')
   const anchorKey = findScrollAnchorKey(scrollEl)
   const beforeOffset = getGroupOffset(anchorKey, scrollEl)
@@ -396,6 +549,8 @@ async function deleteSelected() {
   } catch (e) {
     output.value = e.message || String(e)
     outputError.value = true
+  } finally {
+    isDeleting.value = false
   }
 }
 </script>
