@@ -12,7 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 
 from photo_tool.common import IMAGE_EXTENSIONS, get_image_paths
-from photo_tool.exif import get_datetime_original
+from photo_tool.exif import (
+    get_datetime_original,
+    load_exif_for_json,
+    save_exif_from_json,
+    EXIF_FIELD_LABELS,
+)
 from photo_tool.logger import get_logger
 
 log = get_logger("server")
@@ -450,8 +455,12 @@ def _similar_stream(paths, threshold, ignore_cache):
             group_hashes_list = []
             for g in raw_groups:
                 group_hash = path_to_hash.get(g[0]) if g else None
-                if group_hash and group_hash in ignored and len(g) <= ignored[group_hash]:
-                    continue
+                if group_hash and group_hash in ignored:
+                    ignored_entry = ignored[group_hash]
+                    # 兼容新旧格式
+                    ignored_count = ignored_entry.get("count", ignored_entry) if isinstance(ignored_entry, dict) else ignored_entry
+                    if len(g) <= ignored_count:
+                        continue
                 groups.append([
                     {"path": p, "datetime": meta_map[p][0], "file_size": meta_map[p][1]}
                     for p in g
@@ -510,13 +519,47 @@ def api_similar_ignore():
     data = request.get_json() or {}
     group_hash = data.get("hash")
     count = data.get("count")
+    items = data.get("items", [])  # 完整的组内图片数据
     if not group_hash or count is None:
         return jsonify({"error": "缺少 hash 或 count 参数"}), 400
     ignored = _load_ignored_groups()
-    ignored[group_hash] = count
+    ignored[group_hash] = {
+        "count": count,
+        "items": items if items else [],
+        "ignored_at": __import__('time').time()
+    }
     _save_ignored_groups(ignored)
     log.info("similar_ignore hash=%s count=%s", group_hash, count)
     return jsonify({"ok": True})
+
+
+@app.route("/api/similar/ignored", methods=["GET"])
+def api_similar_ignored():
+    """获取所有已保留（忽略）的重复组列表，返回格式与扫描结果一致。"""
+    ignored = _load_ignored_groups()
+    groups = []
+    group_hashes = []
+    for hash_val, entry in ignored.items():
+        if isinstance(entry, dict) and entry.get("items"):
+            groups.append(entry["items"])
+            group_hashes.append(hash_val)
+    return jsonify({"groups": groups, "group_hashes": group_hashes})
+
+
+@app.route("/api/similar/unignore", methods=["POST"])
+def api_similar_unignore():
+    """取消保留（取消忽略）某个重复组，使其重新出现在扫描结果中。"""
+    data = request.get_json() or {}
+    group_hash = data.get("hash")
+    if not group_hash:
+        return jsonify({"error": "缺少 hash 参数"}), 400
+    ignored = _load_ignored_groups()
+    if group_hash in ignored:
+        del ignored[group_hash]
+        _save_ignored_groups(ignored)
+        log.info("similar_unignore hash=%s", group_hash)
+        return jsonify({"ok": True})
+    return jsonify({"ok": False, "message": "该组未被保留"})
 
 
 @app.route("/api/blur/stream", methods=["POST"])
@@ -618,3 +661,68 @@ def api_thumbnail():
 def run_server(host: str = "127.0.0.1", port: int = 8765):
     """启动 Flask，在指定端口监听。"""
     app.run(host=host, port=port, threaded=True, use_reloader=False)
+
+
+# ---------- EXIF 编辑 ----------
+
+
+@app.route("/api/exif", methods=["GET"])
+def api_exif_get():
+    """获取图片的完整 EXIF 数据。"""
+    from urllib.parse import unquote
+    path_arg = request.args.get("path")
+    if not path_arg:
+        return jsonify({"error": "缺少 path 参数"}), 400
+    path_str = unquote(path_arg)
+    p = Path(path_str).resolve()
+    if not p.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+    if p.suffix.lower() not in IMAGE_EXTENSIONS:
+        return jsonify({"error": "非支持的图片格式"}), 400
+
+    try:
+        exif_data = load_exif_for_json(p)
+        if exif_data is None:
+            # 没有 EXIF 数据，返回空结构
+            exif_data = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}}
+        return jsonify({
+            "path": str(p),
+            "exif": exif_data,
+            "editable": True,
+            "field_labels": EXIF_FIELD_LABELS,
+        })
+    except Exception as e:
+        log.error("exif_get error: %s", e)
+        return jsonify({"error": f"读取 EXIF 失败: {e}"}), 500
+
+
+@app.route("/api/exif/save", methods=["POST"])
+def api_exif_save():
+    """保存 EXIF 数据到图片。"""
+    data = request.get_json() or {}
+    path = data.get("path")
+    exif = data.get("exif")
+    backup = data.get("backup", True)
+
+    if not path:
+        return jsonify({"error": "缺少 path 参数"}), 400
+    if exif is None:
+        return jsonify({"error": "缺少 exif 数据"}), 400
+
+    p = Path(path).resolve()
+    if not p.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+    if p.suffix.lower() not in IMAGE_EXTENSIONS:
+        return jsonify({"error": "非支持的图片格式"}), 400
+
+    try:
+        result = save_exif_from_json(p, exif, backup=backup)
+        if result["success"]:
+            log.info("exif_save success: %s", path)
+            return jsonify(result)
+        else:
+            log.error("exif_save failed: %s - %s", path, result["message"])
+            return jsonify(result), 500
+    except Exception as e:
+        log.error("exif_save error: %s", e)
+        return jsonify({"success": False, "message": f"保存失败: {e}", "backup_path": None}), 500
