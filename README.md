@@ -4,10 +4,10 @@
 
 ## 功能
 
-- **修正时间**：支持三种方式  
-  - 偏移量（如相机快 2 小时，整体加 2h）  
-  - 从文件名解析日期时间并写入 EXIF  
-  - 手动指定统一时间  
+- **修正时间**：支持三种方式
+  - 偏移量（如相机快 2 小时，整体加 2h）
+  - 从文件名解析日期时间并写入 EXIF
+  - 手动指定统一时间
 - **批量重命名**：按 EXIF 拍摄时间重命名为 `YYYY-MM-DD_HH-MM-SS` 格式，可选保留原文件名、无 EXIF 时使用文件修改时间。
 - **验证损坏**：扫描目录下图片，用 Pillow 完整解码检测损坏；支持多选或一键将损坏文件**移至回收站**（可从回收站恢复）。
 - **模糊检测**：基于 Laplacian 方差检测模糊/失焦照片，得分越低越模糊；可设阈值（建议 50～200），支持缓存与进度，扫描后可多选将模糊照片移至回收站。
@@ -16,14 +16,23 @@
 
 ## 运行方式
 
-需 Python 3.8+。
+推荐使用 **conda** 管理环境，避免污染系统 Python。
+
+### 1. 创建 conda 环境并安装依赖
 
 ```bash
-# 安装依赖
-pip install -r requirements.txt
+conda create -n phototidy python=3.11 -y
+conda run -n phototidy pip install -r requirements.txt
+```
 
-# 启动（打开桌面窗口）
-python -m photo_tool
+### 2. 启动桌面窗口
+
+```bash
+# 方式一：一键构建前端并启动（推荐）
+sh ./run_app.sh
+
+# 方式二：直接启动后端（需先手动构建前端）
+conda run -n phototidy python -m photo_tool
 ```
 
 启动后会打开一个桌面窗口，所有操作在界面中完成。建议先对重要照片做备份；删除损坏文件会移至回收站，可从回收站恢复。
@@ -45,11 +54,11 @@ npm run dev
 
 ## 技术说明
 
-- 界面：PyWebView + 本地 Flask 后端 + **Vue 3 + Vite** 构建的静态资源（Tailwind CSS、Botanical 设计风格）  
-- EXIF：piexif  
-- 图片校验：Pillow  
-- 模糊检测：numpy + scipy（Laplacian 方差）  
-- 相似检测：imagehash（phash）  
+- 界面：PyWebView + 本地 Flask 后端 + **Vue 3 + Vite** 构建的静态资源（Tailwind CSS、Botanical 设计风格）
+- EXIF：piexif
+- 图片校验：Pillow
+- 模糊检测：numpy + scipy（Laplacian 方差）
+- 相似检测：imagehash（phash）
 - 支持的图片格式：`.jpg` / `.jpeg` / `.png` / `.tiff` / `.tif`（HEIC 可后续扩展）
 
 ## 项目结构
