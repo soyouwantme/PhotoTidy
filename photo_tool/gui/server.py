@@ -37,8 +37,15 @@ from photo_tool.similar import (
 from photo_tool.verify import delete_paths, verify_one, verify_images
 from photo_tool.exif_check import check_exif_stream, FIELD_LIST
 
-_GUI_DIR = Path(__file__).resolve().parent
-_PROJECT_ROOT = _GUI_DIR.parent.parent  # clean-invalid-photo
+# 支持 PyInstaller 打包后的路径
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    _BASE_DIR = Path(sys._MEIPASS)
+    _GUI_DIR = _BASE_DIR / "photo_tool" / "gui"
+    _PROJECT_ROOT = _BASE_DIR
+else:
+    _GUI_DIR = Path(__file__).resolve().parent
+    _PROJECT_ROOT = _GUI_DIR.parent.parent
+
 app = Flask(__name__, static_folder=str(_GUI_DIR / "static"), static_url_path="")
 
 

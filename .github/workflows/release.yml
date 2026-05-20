@@ -1,0 +1,120 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build macOS app
+        run: pyinstaller PhotoTidy.spec --clean
+
+      - name: Zip macOS app
+        run: |
+          cd dist
+          ditto -c -k --keepParent PhotoTidy.app PhotoTidy-macOS.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phototidy-macos
+          path: dist/PhotoTidy-macOS.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build Windows exe
+        run: pyinstaller PhotoTidy.spec --clean
+
+      - name: Zip Windows build
+        shell: pwsh
+        run: |
+          cd dist
+          Compress-Archive -Path PhotoTidy -DestinationPath PhotoTidy-Windows.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phototidy-windows
+          path: dist/PhotoTidy-Windows.zip
+
+  release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: phototidy-macos
+          path: artifacts/macos
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: phototidy-windows
+          path: artifacts/windows
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.event.inputs.version }}
+          name: PhotoTidy v${{ github.event.inputs.version }}
+          body: |
+            PhotoTidy 桌面应用 Release v${{ github.event.inputs.version }}
+
+            ## 下载
+
+            - **macOS**: `PhotoTidy-macOS.zip` — 解压后将 `PhotoTidy.app` 拖到「应用程序」文件夹
+              > 首次打开可能提示「无法验证开发者」，请右键点击应用选择「打开」
+            - **Windows**: `PhotoTidy-Windows.zip` — 解压后运行 `PhotoTidy/PhotoTidy.exe`
+
+            ## 功能
+            - 修正 EXIF 拍摄时间
+            - 按拍摄时间批量重命名
+            - 验证照片损坏
+            - 模糊检测
+            - 重复/相似照片检测
+            - EXIF 数据编辑
+
+            ## 系统要求
+            - macOS 11+ (Apple Silicon / Intel)
+            - Windows 10/11 (64-bit)
+          files: |
+            artifacts/macos/PhotoTidy-macOS.zip
+            artifacts/windows/PhotoTidy-Windows.zip
+          draft: false
+          prerelease: false
